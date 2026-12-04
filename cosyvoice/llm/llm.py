@@ -12,20 +12,28 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from functools import partial
+
+from cosyvoice.modular_decoding.termination import any_term, eos_term, max_len_term
+from cosyvoice.modular_decoding.prior import update_prior_ar
+from cosyvoice.modular_decoding.decision import ras_decision
+from cosyvoice.modular_decoding.estimation import estimation
+from cosyvoice.modular_decoding.ar_loop import ClassicLoop
+from cosyvoice.modular_decoding.types import Prior
+from cosyvoice.modular_decoding.types import Candidates
+from cosyvoice.modular_decoding.types import Candidate
 import os, queue
 import random
 import time
-import threading
 from typing import Dict, Optional, Callable, List, Generator
-import numpy as np
 import torch
 from torch import nn
 import torch.nn.functional as F
 from transformers import Qwen2ForCausalLM
-from torch.nn.utils.rnn import pad_sequence, unpad_sequence
-from cosyvoice.utils.common import IGNORE_ID
-from cosyvoice.transformer.label_smoothing_loss import LabelSmoothingLoss
-from cosyvoice.utils.common import th_accuracy
+from torch.nn.utils.rnn import pad_sequence, unpad_sequence 
+from cosyvoice.utils.common import IGNORE_ID 
+from cosyvoice.transformer.label_smoothing_loss import LabelSmoothingLoss 
+from cosyvoice.utils.common import th_accuracy 
 from cosyvoice.utils.file_utils import logging
 from cosyvoice.utils.mask import make_pad_mask
 from cosyvoice.utils.onnx import SpeechTokenExtractor, online_feature, onnx_path
@@ -64,6 +72,8 @@ class TransformerLM(torch.nn.Module):
         self.llm_embedding = torch.nn.Embedding(2, llm_input_size)
         self.llm = llm
         self.llm_decoder = nn.Linear(llm_output_size, speech_token_size + 1)
+        
+
         self.criterion_ce = LabelSmoothingLoss(
             size=speech_token_size + 1,
             padding_idx=IGNORE_ID,
@@ -279,6 +289,15 @@ class Qwen2LM(TransformerLM):
         self.llm_embedding = torch.nn.Embedding(2, llm_input_size)
         self.llm = llm
         self.llm_decoder = nn.Linear(llm_output_size, speech_token_size + 3)
+        self.decoder = ClassicLoop(
+                estimation=estimation,
+                decision=ras_decision,
+                update_prior=update_prior_ar,
+                termination_test= [
+                    partial(eos_term, stop_token_ids=self.speech_token_size),
+                    partial(max_len_term, max_len=200),
+                ]   
+                )
         self.criterion_ce = LabelSmoothingLoss(
             size=speech_token_size + 3,
             padding_idx=IGNORE_ID,
@@ -501,52 +520,101 @@ class Qwen2LM(TransformerLM):
         for token in self.inference_wrapper(lm_input, sampling, min_len, max_len, uuid):
             yield token
 
-    @torch.inference_mode()
-    def inference_wrapper(self, lm_input, sampling, min_len, max_len, uuid):
-        if hasattr(self, 'vllm'):
-            from vllm import SamplingParams, RequestOutput
-            sampling_params = SamplingParams(top_k=sampling,
-                                             stop_token_ids=self.stop_token_ids,
-                                             min_tokens=min_len,
-                                             max_tokens=max_len)
+    def vllm_inference_wrapper(
+            self, 
+            lm_input,
+            sampling,
+            min_len,
+            max_len,
+            uuid,
+           ):
+        sampling_params = SamplingParams(top_k=sampling,
+                                         stop_token_ids=self.stop_token_ids,
+                                         min_tokens=min_len,
+                                         max_tokens=max_len)
+        with self.lock:
+            self.vllm.add_request(uuid, {"prompt_embeds": lm_input.squeeze(0).to(torch.bfloat16).to(lm_input.device)}, sampling_params)
+            self.vllm_output_queue[uuid] = queue.Queue()
+        out_tokens = []
+        while True:
             with self.lock:
-                self.vllm.add_request(uuid, {"prompt_embeds": lm_input.squeeze(0).to(torch.bfloat16).to(lm_input.device)}, sampling_params)
-                self.vllm_output_queue[uuid] = queue.Queue()
-            out_tokens = []
-            while True:
-                with self.lock:
-                    if self.vllm_output_queue[uuid].empty() is True:
-                        request_outputs: List[RequestOutput] = self.vllm.step()
-                        for request_output in request_outputs:
-                            top_ids = list(request_output.outputs[0].token_ids)[-1]
-                            self.vllm_output_queue[request_output.request_id].put(top_ids)
-                if self.vllm_output_queue[uuid].empty() is False:
-                    top_ids = self.vllm_output_queue[uuid].get()
-                    if top_ids in self.stop_token_ids:
-                        break
-                    # in stream mode, yield token one by one
-                    yield top_ids
-                    out_tokens.append(top_ids)
-                    if len(out_tokens) == max_len:
-                        break
-                time.sleep(0.001)
-            with self.lock:
-                self.vllm_output_queue.pop(uuid)
-        else:
-            out_tokens = []
-            cache = None
-            for i in range(max_len):
-                y_pred, cache = self.llm.forward_one_step(lm_input,
-                                                          masks=torch.tril(torch.ones((1, lm_input.shape[1], lm_input.shape[1]), device=lm_input.device)).to(torch.bool),
-                                                          cache=cache)
-                logp = self.llm_decoder(y_pred[:, -1]).log_softmax(dim=-1)
-                top_ids = self.sampling_ids(logp.squeeze(dim=0), out_tokens, sampling, ignore_eos=True if i < min_len else False)
+                if self.vllm_output_queue[uuid].empty() is True:
+                    request_outputs: List[RequestOutput] = self.vllm.step()
+                    for request_output in request_outputs:
+                        top_ids = list(request_output.outputs[0].token_ids)[-1]
+                        self.vllm_output_queue[request_output.request_id].put(top_ids)
+            if self.vllm_output_queue[uuid].empty() is False:
+                top_ids = self.vllm_output_queue[uuid].get()
                 if top_ids in self.stop_token_ids:
                     break
                 # in stream mode, yield token one by one
                 yield top_ids
                 out_tokens.append(top_ids)
-                lm_input = self.speech_embedding.weight[top_ids].reshape(1, 1, -1)
+                if len(out_tokens) == max_len:
+                    break
+            time.sleep(0.001)
+        with self.lock:
+            self.vllm_output_queue.pop(uuid)
+
+
+    @torch.inference_mode()
+    def inference_wrapper(
+            self, 
+            lm_input,
+            sampling,
+            min_len,
+            max_len,
+            uuid
+            ):
+        if hasattr(self, 'vllm'):
+            yield from self.vllm_inference_wrapper(
+                    lm_input,
+                    sampling,
+                    min_len,
+                    max_len,
+                    uuid,
+                    )
+            return
+        else:
+            candidates = Candidates(
+                    items=[Candidate(tokens=[])]
+                    )
+            prior = Prior(
+                    lm_input=lm_input,
+                    cache=None
+                    )
+            # new autoregressive implementation
+            print("DECODING")
+            yield from self.decoder.decode(
+                    candidates=candidates,
+                    prior=prior,
+                    model=self,
+                    decision_kwargs={
+                        "min_len": min_len,
+                        "stop_token_ids": self.stop_token_ids,
+                        },
+                    update_kwargs={
+                        "model": self,
+                    },
+                    termination_kwargs={
+                        "max_len": max_len,
+                        "stop_token_ids": self.stop_token_ids,
+                        },
+                    )
+
+            # old autoregressive implementation
+            # for i in range(max_len):
+            #     y_pred, cache = self.llm.forward_one_step(lm_input,
+            #                                               masks=torch.tril(torch.ones((1, lm_input.shape[1], lm_input.shape[1]), device=lm_input.device)).to(torch.bool),
+            #                                               cache=cache)
+            #     logp = self.llm_decoder(y_pred[:, -1]).log_softmax(dim=-1)
+            #     top_ids = self.sampling_ids(logp.squeeze(dim=0), out_tokens, sampling, ignore_eos=True if i < min_len else False)
+            #     if top_ids in self.stop_token_ids:
+            #         break
+            #     # in stream mode, yield token one by one
+            #     yield top_ids
+            #     candidates.append(top_ids)
+            #     lm_input = self.speech_embedding.weight[top_ids].reshape(1, 1, -1)
 
     @torch.inference_mode()
     def inference_bistream(
@@ -686,8 +754,7 @@ class CosyVoice3LM(Qwen2LM):
         self.llm = llm
         self.llm_decoder = nn.Linear(llm_output_size, speech_token_size + 200, bias=False)
         self.criterion_ce = LabelSmoothingLoss(
-            size=speech_token_size + 200,
-            padding_idx=IGNORE_ID,
+            size=speech_token_size + 200, padding_idx=IGNORE_ID,
             smoothing=lsm_weight,
             normalize_length=length_normalized_loss,
         )
@@ -704,3 +771,13 @@ class CosyVoice3LM(Qwen2LM):
         self.vllm_output_queue = {}
         if online_feature is True:
             self.speech_token_extractor = SpeechTokenExtractor(model_path=os.path.join(onnx_path, 'speech_tokenizer_v3.batch.onnx'))
+
+        self.decoder = ClassicLoop(
+                estimation=estimation,
+                decision=ras_decision,
+                update_prior=update_prior_ar,
+                termination_test= [
+                    partial(eos_term, stop_token_ids=self.stop_token_ids),
+                    partial(max_len_term, max_len=200),
+                ]
+                )
