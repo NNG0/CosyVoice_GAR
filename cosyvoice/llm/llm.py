@@ -16,7 +16,7 @@ from functools import partial
 
 from cosyvoice.modular_decoding.termination import any_term, eos_term, max_len_term
 from cosyvoice.modular_decoding.prior import update_prior_ar
-from cosyvoice.modular_decoding.decision import ras_decision
+from cosyvoice.modular_decoding.decision import beam_search_decision, ras_decision
 from cosyvoice.modular_decoding.estimation import estimation
 from cosyvoice.modular_decoding.ar_loop import ClassicLoop
 from cosyvoice.modular_decoding.types import Prior
@@ -774,7 +774,7 @@ class CosyVoice3LM(Qwen2LM):
 
         self.decoder = ClassicLoop(
                 estimation=estimation,
-                decision=ras_decision,
+                decision=beam_search_decision,
                 update_prior=update_prior_ar,
                 termination_test= [
                     partial(eos_term, stop_token_ids=self.stop_token_ids),

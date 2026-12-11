@@ -1,25 +1,27 @@
-from collections.abc import Callable
-
 from torch import Any
-from cosyvoice.modular_decoding.types import Candidates
+from cosyvoice.modular_decoding.types import Candidates, Priors
 from cosyvoice.modular_decoding.types import Prior
 
-PriorUpdate = Callable[
-        [Candidates, Prior],
-        Prior
-        ]
 
-def update_prior_ar(candidates: Candidates, prior: Prior, model: Any) -> Prior:
+def update_prior_ar(candidates: Candidates, priors: Priors, model: Any) -> Prior:
     """Updates prior before continuing, in beam search just set to candidates.
     """
-    top_ids = candidates.items[0].tokens[-1]
+    new_priors = []
 
-    lm_input = model.speech_embedding.weight[top_ids].reshape(1, 1, -1)
+    for candidate in candidates.items:
+
+        parent_prior = priors.items[candidate.parent_idx]
+        token_id = candidate.tokens[-1]
+
+    lm_input = model.speech_embedding.weight[token_id].reshape(1, 1, -1)
+
+    new_priors.append(
+            Prior(
+                lm_input=lm_input,
+                cache=parent_prior.cache
+                )
+            )
             
 
-    updated_prior = Prior(
-        lm_input=lm_input,
-        cache=prior.cache,
-        embedding=prior.embedding
-    )
-    return updated_prior
+
+    return Priors(items=new_priors)
