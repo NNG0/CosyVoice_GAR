@@ -17,3 +17,6 @@ class Prior:
     cache: Any = None
     embedding: Any = None
 
+@dataclass
+class Priors:
+    items: list[Prior]
