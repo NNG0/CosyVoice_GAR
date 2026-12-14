@@ -1,13 +1,7 @@
 from cosyvoice.modular_decoding.types import Candidate
 from cosyvoice.utils.common import nucleus_sampling
-from collections.abc import Callable
 from cosyvoice.modular_decoding.types import Candidates
 import torch
-
-Decision = Callable[
-        [Candidates, torch.Tensor, list[int], int ,float, int, int, float],
-        Candidates
-        ]
 
 def ras_decision(candidates: Candidates,
                  logits: torch.Tensor, 
