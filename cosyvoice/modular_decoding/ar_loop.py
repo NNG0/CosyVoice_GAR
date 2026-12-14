@@ -5,11 +5,9 @@ underlying classes)
 """
 from functools import partial
 
-from cosyvoice.modular_decoding.types import Candidates, Prior
-from cosyvoice.modular_decoding.estimation import Estimation
-from cosyvoice.modular_decoding.termination import Termination
-from cosyvoice.modular_decoding.prior import PriorUpdate
-from cosyvoice.modular_decoding.decision import Decision
+from transformers.cache_utils import DynamicCache
+
+from cosyvoice.modular_decoding.types import Candidates, Prior, Estimation, Decision, PriorUpdate, Priors, Termination
 import torch
 from torch import nn
 import gin.torch
@@ -37,7 +35,7 @@ class ClassicLoop():
             self,
             model: torch.nn.Module,
             candidates: Candidates,
-            prior: Prior,
+            priors: Priors,
             estimation_kwargs={},
             decision_kwargs={},
             update_kwargs={},
@@ -46,29 +44,47 @@ class ClassicLoop():
             ):
         # Loop until condition
         while True:
-            logits, prior = self.estimation(
+            print(
+                f"Before estimation: "
+                f"{len(candidates.items)} candidates, "
+                f"{len(priors.items)} priors"
+            )
+            logits, updated_priors = self.estimation(
                     model,
                     candidates,
-                    prior,
+                    priors,
                     **estimation_kwargs
                     )
-            
-            candidates = self.decision(
+
+            print("Logits:", logits.shape)
+            print("Updated priors:", len(updated_priors.items))
+            updated_candidates = self.decision(
                     candidates, 
                     logits,
                     **decision_kwargs
                     )
 
-            if any(condition(candidates, prior) for condition in self.termination_test):
+            print("Selected candidates:", len(updated_candidates.items))
+
+            if any(condition(updated_candidates, updated_priors) for condition in self.termination_test):
+                candidates = updated_candidates
                 break
 
-            yield candidates.items[0].tokens[-1]
+            yield updated_candidates.items[0].tokens[-1]
 
-            prior = self.update_prior(
-                    candidates,
-                    prior,
+            priors = self.update_prior(
+                    updated_candidates,
+                    updated_priors,
                     **update_kwargs
                     )
+
+            candidates = updated_candidates
+
+            print("New priors:", len(priors.items))
+        print("speech_token_size:", model.speech_token_size)
+        print("speech_embedding:", model.speech_embedding.weight.shape)
+        print("decoder:", model.llm_decoder.weight.shape)
+        print("stop_token_ids:", model.stop_token_ids)
 
         # Final selection/post-processing step
 

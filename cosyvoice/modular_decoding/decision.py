@@ -29,6 +29,9 @@ def ras_decision(candidates: Candidates,
             top_p=top_p,
             top_k=top_k
             )
+
+    
+
     recent = tokens[-win_size:]
     # rep_num = recent.count(top_ids)
     rep_num = (torch.tensor(recent).to(scores.device) == top_ids).sum().item()
@@ -41,6 +44,7 @@ def ras_decision(candidates: Candidates,
     new_candidate = Candidate(
             tokens = tokens + [top_ids],
             score = candidate.score,
+            parent_idx=0
             )
     return Candidates(items=[new_candidate])
 
@@ -65,7 +69,7 @@ def beam_search_decision(
         tokens = candidate.tokens
 
         # Convert logits to log probabilities.
-        scores = logits[i].log_softmax(dim=-1).clone()
+        scores = logits[i].log_softmax(dim=-1)
 
         # Suppress EOS before minimum length.
         if len(tokens) < min_len:
@@ -104,6 +108,7 @@ def beam_search_decision(
             new_candidate = Candidate(
                 tokens=tokens + [token_id],
                 score=candidate.score + token_score,
+                parent_idx=i
             )
 
             all_candidates.append(new_candidate)

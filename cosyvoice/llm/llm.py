@@ -19,7 +19,7 @@ from cosyvoice.modular_decoding.prior import update_prior_ar
 from cosyvoice.modular_decoding.decision import beam_search_decision, ras_decision
 from cosyvoice.modular_decoding.estimation import estimation
 from cosyvoice.modular_decoding.ar_loop import ClassicLoop
-from cosyvoice.modular_decoding.types import Prior
+from cosyvoice.modular_decoding.types import Prior, Priors
 from cosyvoice.modular_decoding.types import Candidates
 from cosyvoice.modular_decoding.types import Candidate
 import os, queue
@@ -579,15 +579,16 @@ class Qwen2LM(TransformerLM):
             candidates = Candidates(
                     items=[Candidate(tokens=[])]
                     )
-            prior = Prior(
+            priors = Priors(items= [Prior(
                     lm_input=lm_input,
                     cache=None
-                    )
+                    )])
+            
             # new autoregressive implementation
             print("DECODING")
             yield from self.decoder.decode(
                     candidates=candidates,
-                    prior=prior,
+                    priors=priors,
                     model=self,
                     decision_kwargs={
                         "min_len": min_len,
@@ -601,6 +602,7 @@ class Qwen2LM(TransformerLM):
                         "stop_token_ids": self.stop_token_ids,
                         },
                     )
+            print("Flow speech vocabulary:", self.speech_token_size)
 
             # old autoregressive implementation
             # for i in range(max_len):
@@ -775,6 +777,7 @@ class CosyVoice3LM(Qwen2LM):
         self.decoder = ClassicLoop(
                 estimation=estimation,
                 decision=beam_search_decision,
+                # decision=ras_decision,
                 update_prior=update_prior_ar,
                 termination_test= [
                     partial(eos_term, stop_token_ids=self.stop_token_ids),
