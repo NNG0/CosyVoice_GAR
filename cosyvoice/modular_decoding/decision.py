@@ -108,15 +108,35 @@ def beam_search_decision(
 
         if k == 0:
             continue
+        stop_scores = scores[stop_token_ids]
 
+        best_stop_score = stop_scores.max().item()
+        best_stop_id = stop_token_ids[
+            stop_scores.argmax().item()
+        ]
+
+        best_token_score = scores.max().item()
+
+        stop_rank = (
+            scores > best_stop_score
+        ).sum().item() + 1
+
+        print(
+            f"Best speech/special token: {best_token_score:.4f}, "
+            f"Best stop token: {best_stop_score:.4f}, "
+            f"Best stop ID: {best_stop_id}, "
+            f"Stop rank: {stop_rank}"
+        )
         top_scores, top_ids = torch.topk(scores, k=k)
 
         for token_id, token_score in zip(top_ids.tolist(), top_scores.tolist()):
 
-            new_candidate = Candidate(
-                tokens=tokens + [token_id],
-                score=candidate.score + token_score,
-                parent_idx=i
+            new_candidate = create_candidate(
+                candidate=candidate,
+                token_id=token_id,
+                token_score=token_score,
+                parent_idx=i,
+                stop_token_ids=stop_token_ids,
             )
 
             all_candidates.append(new_candidate)
