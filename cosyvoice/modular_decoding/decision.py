@@ -1,5 +1,5 @@
 from cosyvoice.modular_decoding.types import Candidate
-from cosyvoice.utils.common import nucleus_sampling
+from cosyvoice.utils.common import nucleus_sampling, random_sampling
 from cosyvoice.modular_decoding.types import Candidates
 import torch
 
@@ -15,37 +15,45 @@ def ras_decision(candidates: Candidates,
     """
     candidate = candidates.items[0]
 
+    if candidate.finished:
+        return candidates
+
     tokens = candidate.tokens
     
     scores = logits.squeeze(0).clone()
 
-    ignore_eos = len(tokens) < min_len
+    
 
-    if ignore_eos:
+    if len(tokens) < min_len:
         scores[stop_token_ids] = -float("inf")
 
-    top_ids = nucleus_sampling(
+    top_id = nucleus_sampling(
             scores,
             top_p=top_p,
             top_k=top_k
             )
 
-    
-
     recent = tokens[-win_size:]
     # rep_num = recent.count(top_ids)
-    rep_num = (torch.tensor(recent).to(scores.device) == top_ids).sum().item()
+    rep_num = (torch.tensor(recent).to(scores.device) == top_id).sum().item()
 
     if rep_num >= win_size * tau_r:
-        scores[top_ids] = -float("inf")
+        scores[top_id] = -float("inf")
 
-        top_ids = scores.softmax(-1).multinomial(1).item()
+        top_id = random_sampling(
+                weighted_scores=scores,
+                decoded_tokens=tokens,
+                sampling=None
+                )
 
-    new_candidate = Candidate(
-            tokens = tokens + [top_ids],
-            score = candidate.score,
-            parent_idx=0
+    new_candidate = create_candidate(
+            candidate=candidate,
+            token_id=top_id,
+            token_score=scores.softmax(dim=-1)[top_id].item(),
+            parent_idx=0,
+            stop_token_ids=stop_token_ids
             )
+
     return Candidates(items=[new_candidate])
 
 def beam_search_decision(
@@ -120,3 +128,23 @@ def beam_search_decision(
     )
 
     return Candidates(items=all_candidates[:beam_size])
+
+def create_candidate(
+        candidate: Candidate, 
+        token_id: int,
+        token_score: float,
+        parent_idx:int,
+        stop_token_ids: list[int],
+        ) -> Candidate:
+
+    finished = token_id in stop_token_ids
+    return Candidate(
+            tokens=(
+                candidate.tokens
+                if finished
+                else candidate.tokens + [token_id]
+                ),
+            score=candidate.score + token_score,
+            parent_idx=parent_idx,
+            finished=finished,
+            )

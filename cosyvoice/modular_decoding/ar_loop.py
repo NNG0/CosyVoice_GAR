@@ -43,15 +43,31 @@ class ClassicLoop():
             # decoding_hyperparam='in gin',
             ):
         # Loop until condition
+        finished_candidates = []
+
         while True:
             print(
                 f"Before estimation: "
                 f"{len(candidates.items)} candidates, "
                 f"{len(priors.items)} priors"
             )
+
+            active_candidates =  Candidates(items=[
+                c 
+                for c in candidates.items 
+                if not c.finished
+                ]
+            )
+
+            finished_candidates.extend(c for c in candidates.items if c.finished) 
+
+            if not active_candidates.items:
+                candidates = Candidates(items=finished_candidates)
+                break
+
             logits, updated_priors = self.estimation(
                     model,
-                    candidates,
+                    active_candidates,
                     priors,
                     **estimation_kwargs
                     )
@@ -59,26 +75,42 @@ class ClassicLoop():
             print("Logits:", logits.shape)
             print("Updated priors:", len(updated_priors.items))
             updated_candidates = self.decision(
-                    candidates, 
+                    active_candidates, 
                     logits,
                     **decision_kwargs
                     )
 
+            finished_candidates.extend(
+                c for c in updated_candidates.items
+                if c.finished
+            )
+
+            active_candidates = Candidates(
+                items=[
+                    c for c in updated_candidates.items
+                    if not c.finished
+                ]
+            )
+
+            candidates = Candidates(
+                items=active_candidates.items + finished_candidates
+            )
+
             print("Selected candidates:", len(updated_candidates.items))
 
-            if any(condition(updated_candidates, updated_priors) for condition in self.termination_test):
-                candidates = updated_candidates
+            if any(condition(candidates, updated_priors) for condition in self.termination_test):
                 break
 
-            yield updated_candidates.items[0].tokens[-1]
+            if active_candidates.items:
+                yield active_candidates.items[0].tokens[-1]
 
             priors = self.update_prior(
-                    updated_candidates,
+                    active_candidates,
                     updated_priors,
                     **update_kwargs
                     )
 
-            candidates = updated_candidates
+            candidates = active_candidates
 
             print("New priors:", len(priors.items))
         print("speech_token_size:", model.speech_token_size)

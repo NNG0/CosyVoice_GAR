@@ -4,11 +4,7 @@ from cosyvoice.modular_decoding.types import Candidates
 def eos_term(candidates: Candidates, priors: Priors, stop_token_ids: list[int]) -> bool:
     """Based on the candidates and a set of conditions, decide if can be ended.
     """
-    return all(
-            candidate.tokens
-            and candidate.tokens[-1] in stop_token_ids 
-            for candidate in candidates.items
-            )
+    return all(candidate.finished for candidate in candidates.items)
 
 def max_len_term(candidates: Candidates, priors: Priors, max_len: int) -> bool:
     return all(
