@@ -7,7 +7,7 @@ import torch
 class Candidate:
     tokens: list[int]
     score: float = 0.0
-    parent_idx: int | None = None,
+    parent_idx: int | None = None
     finished: bool = False
     
 @dataclass
@@ -21,7 +21,7 @@ class Prior:
 
 @dataclass
 class Priors:
-    items: list[Prior]
+    items: list[Prior | None]
 
 
 Estimation = Callable[
@@ -30,7 +30,7 @@ Estimation = Callable[
             ]
 
 Decision = Callable[
-        [Candidates, torch.Tensor, list[int], int ,float, int, int, float],
+        [Candidates, torch.Tensor, Candidates],
         Candidates
         ]
 

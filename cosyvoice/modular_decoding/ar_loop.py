@@ -10,14 +10,14 @@ from transformers.cache_utils import DynamicCache
 from cosyvoice.modular_decoding.types import Candidates, Prior, Estimation, Decision, PriorUpdate, Priors, Termination
 import torch
 from torch import nn
-import gin.torch
+
+from cosyvoice.modular_decoding.utils import get_active_pairs, get_finished_pairs
 
 # if needed
 def post_process_candidates():
     """final scoring of the candidates for this model"""
     return final_out
 
-@gin.configurable
 class ClassicLoop():
     def __init__(
             self,
@@ -52,71 +52,68 @@ class ClassicLoop():
                 f"{len(priors.items)} priors"
             )
 
-            active_candidates =  Candidates(items=[
-                c 
-                for c in candidates.items 
-                if not c.finished
-                ]
-            )
+            active_pairs = get_active_pairs(candidates, priors)
+            finished_pairs = get_finished_pairs(candidates, priors)
 
-            finished_candidates.extend(c for c in candidates.items if c.finished) 
-
-            if not active_candidates.items:
-                candidates = Candidates(items=finished_candidates)
+            if not active_pairs:
                 break
+
+            active_candidates = Candidates(items=[c for c, _ in active_pairs])
+            active_priors = Priors(items=[p for _, p in active_pairs])
+            finished_candidates = Candidates(items=[c for c, _ in finished_pairs])
+
 
             logits, updated_priors = self.estimation(
                     model,
                     active_candidates,
-                    priors,
+                    active_priors,
                     **estimation_kwargs
                     )
 
+            assert len(updated_priors.items) == len(active_candidates.items)
+
             print("Logits:", logits.shape)
             print("Updated priors:", len(updated_priors.items))
+
             updated_candidates = self.decision(
                     active_candidates, 
                     logits,
+                    finished_candidates,
                     **decision_kwargs
                     )
 
-            finished_candidates.extend(
-                c for c in updated_candidates.items
-                if c.finished
-            )
-
-            active_candidates = Candidates(
-                items=[
-                    c for c in updated_candidates.items
-                    if not c.finished
-                ]
-            )
-
-            candidates = Candidates(
-                items=active_candidates.items + finished_candidates
-            )
-
             print("Selected candidates:", len(updated_candidates.items))
 
-            if any(condition(candidates, updated_priors) for condition in self.termination_test):
-                break
-
-            if active_candidates.items:
-                yield active_candidates.items[0].tokens[-1]
-
-            priors = self.update_prior(
-                    active_candidates,
+            updated_priors = self.update_prior(
+                    updated_candidates,
                     updated_priors,
                     **update_kwargs
                     )
+            assert len(updated_candidates.items) == len(
+                updated_priors.items
+            )
+            candidates = updated_candidates
+            priors = updated_priors
 
-            candidates = active_candidates
+            assert len(candidates.items) == len(priors.items)
+
+            if any(
+                condition(
+                    candidates,
+                    priors,
+                    **termination_kwargs,
+                )
+                for condition in self.termination_test
+            ):
+                break
 
             print("New priors:", len(priors.items))
         print("speech_token_size:", model.speech_token_size)
         print("speech_embedding:", model.speech_embedding.weight.shape)
         print("decoder:", model.llm_decoder.weight.shape)
         print("stop_token_ids:", model.stop_token_ids)
+
+        return candidates
 
         # Final selection/post-processing step
 

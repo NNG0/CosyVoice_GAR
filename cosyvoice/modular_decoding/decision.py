@@ -3,20 +3,23 @@ from cosyvoice.utils.common import nucleus_sampling, random_sampling
 from cosyvoice.modular_decoding.types import Candidates
 import torch
 
-def ras_decision(candidates: Candidates,
-                 logits: torch.Tensor, 
-                 stop_token_ids,
-                 min_len,
-                 top_p=0.8, 
-                 top_k=25, 
-                 win_size=10, 
-                 tau_r=0.1) -> Candidates:
+def ras_decision(
+        active_candidates: Candidates,
+        logits: torch.Tensor, 
+        finished_candidates: Candidates,
+        stop_token_ids,
+        min_len,
+        top_p=0.8, 
+        top_k=25, 
+        win_size=10, 
+        tau_r=0.1
+        ) -> Candidates:
     """Updates the candidates using the logits by applying an objective function.
     """
-    candidate = candidates.items[0]
+    candidate = active_candidates.items[0]
 
     if candidate.finished:
-        return candidates
+        return active_candidates
 
     tokens = candidate.tokens
     
@@ -57,8 +60,9 @@ def ras_decision(candidates: Candidates,
     return Candidates(items=[new_candidate])
 
 def beam_search_decision(
-    candidates: Candidates,
+    active_candidates: Candidates,
     logits: torch.Tensor,
+    finished_candidates: Candidates,
     beam_size: int = 4,
     stop_token_ids: list[int] = None,
     min_len: int = 0,
@@ -70,9 +74,9 @@ def beam_search_decision(
     device = logits.device
 
     all_candidates = []
-    print("Number of candidates:", len(candidates.items))
+    print("Number of candidates:", len(active_candidates.items))
     print("Logits shape:", logits.shape)
-    for i, candidate in enumerate(candidates.items):
+    for i, candidate in enumerate(active_candidates.items):
 
         tokens = candidate.tokens
 
@@ -141,11 +145,22 @@ def beam_search_decision(
 
             all_candidates.append(new_candidate)
 
+    all_candidates.extend(finished_candidates.items)
     # Keep the globally best candidates.
     all_candidates.sort(
         key=lambda candidate: candidate.score,
         reverse=True,
     )
+    selected = all_candidates[:beam_size]
+
+    print("Selected beam:")
+    for i, candidate in enumerate(selected):
+        print(
+        f"{i}: finished={candidate.finished}, "
+        f"length={len(candidate.tokens)}, "
+        f"score={candidate.score:.4f}, "
+        f"last_tokens={candidate.tokens[-5:]}"
+        )
 
     return Candidates(items=all_candidates[:beam_size])
 

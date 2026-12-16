@@ -586,7 +586,7 @@ class Qwen2LM(TransformerLM):
             
             # new autoregressive implementation
             print("DECODING")
-            yield from self.decoder.decode(
+            return self.decoder.decode(
                     candidates=candidates,
                     priors=priors,
                     model=self,
@@ -602,8 +602,6 @@ class Qwen2LM(TransformerLM):
                         "stop_token_ids": self.stop_token_ids,
                         },
                     )
-            print("Flow speech vocabulary:", self.speech_token_size)
-
             # old autoregressive implementation
             # for i in range(max_len):
             #     y_pred, cache = self.llm.forward_one_step(lm_input,
@@ -780,7 +778,7 @@ class CosyVoice3LM(Qwen2LM):
                 # decision=ras_decision,
                 update_prior=update_prior_ar,
                 termination_test= [
-                    partial(eos_term, stop_token_ids=self.stop_token_ids),
-                    partial(max_len_term, max_len=200),
+                    partial(eos_term),
+                    partial(max_len_term, max_len=100),
                 ]
                 )

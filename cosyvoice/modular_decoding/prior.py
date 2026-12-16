@@ -4,12 +4,16 @@ from cosyvoice.modular_decoding.types import Prior
 from transformers.cache_utils import DynamicCache
 
 
-def update_prior_ar(candidates: Candidates, priors: Priors, model: Any) -> Prior:
+def update_prior_ar(candidates: Candidates, priors: Priors, model: Any) -> Priors:
     """Updates prior before continuing, in beam search just set to candidates.
     """
     new_priors = []
 
     for candidate in candidates.items:
+
+        if candidate.finished:
+            new_priors.append(None)
+            continue
 
         parent_prior = priors.items[candidate.parent_idx]
         token_id = candidate.tokens[-1]
